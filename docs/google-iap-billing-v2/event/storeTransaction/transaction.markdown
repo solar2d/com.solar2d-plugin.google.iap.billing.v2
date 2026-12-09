@@ -21,7 +21,8 @@ This table contains the following <nobr>read-only</nobr> properties pertaining t
 > `"cancelled"`         for a purchase cancelled by user. Note, this event would not contain specifics about which purchase was cancelled
 > `"consumed"`          for a consumed purchase
 > `"finished"`          when purchase was acknowledged successfully
-> `"failed"`            in case of an error. Note, this event probably would not contain specifics about which purchase failed, only the error message and the code
+> `"failed"`            in case of an error, including a purchase that could not be started. Note, this event probably would not contain specifics about which purchase failed, only the error message and the code
+> `"noPurchase"`        when a purchase flow ends successfully with nothing bought now, as for a subscription replacement deferred to the next renewal
 > `"restoreCompleted"`  once all purchase(s) are restored, after the [restore()][plugin.google-iap-billing-v2.restore] call
 > `"unknown"`           this should not happen
 > --------------------- -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
@@ -47,3 +48,13 @@ This table contains the following <nobr>read-only</nobr> properties pertaining t
 * `errorType` &mdash; A [string][api.type.String] representing the type of error that occurred if `isError` is `true`.
 
 * `errorString` &mdash; A more descriptive error message ([string][api.type.String]) if `isError` is `true`.
+
+* `isAutoRenewing` &mdash; [Boolean][api.type.Boolean] value indicating whether a subscription will renew.
+
+* `isAcknowledged` &mdash; [Boolean][api.type.Boolean] value indicating whether the purchase has been acknowledged.
+
+* `obfuscatedAccountId` &mdash; The obfuscated account ID ([string][api.type.String]) the purchase was made with, if any. Google Play refuses a subscription replacement sent with a different account ID from the purchase it replaces.
+
+* `obfuscatedProfileId` &mdash; The obfuscated profile ID ([string][api.type.String]) the purchase was made with, if any.
+
+* `pendingUpdate` &mdash; Present when a replacement of this subscription takes effect at its next renewal (a deferred replacement). A [table][api.type.Table] with `productIdentifier`, the product the subscription changes to, and `token`, the purchase token it will have then.
