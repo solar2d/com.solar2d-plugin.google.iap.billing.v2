@@ -12,6 +12,9 @@ import com.android.billingclient.api.BillingFlowParams;
 import com.android.billingclient.api.BillingResult;
 import com.android.billingclient.api.ConsumeParams;
 import com.android.billingclient.api.ConsumeResponseListener;
+import com.android.billingclient.api.InAppMessageParams;
+import com.android.billingclient.api.InAppMessageResponseListener;
+import com.android.billingclient.api.InAppMessageResult;
 import com.android.billingclient.api.PendingPurchasesParams;
 import com.android.billingclient.api.ProductDetails;
 import com.android.billingclient.api.ProductDetailsResponseListener;
@@ -69,6 +72,29 @@ public class LuaLoader implements JavaFunction, PurchasesUpdatedListener {
         put("immediateWithTimeProration", BillingFlowParams.SubscriptionUpdateParams.ReplacementMode.WITH_TIME_PRORATION);
     }};
 
+    // Replacement modes for one product of a purchase (SubscriptionProductReplacementParams, Billing Library 8.1+),
+    // used when subscriptionUpdate.oldProductIdentifier is given. Same Lua names as above, but the library's
+    // numbers differ between the two sets, so they cannot share a table
+    private static final HashMap<String, Integer> productReplacementMode = new HashMap<String, Integer>(){{
+        put("unknownSubscriptionUpgrade", BillingFlowParams.ProductDetailsParams.SubscriptionProductReplacementParams.ReplacementMode.UNKNOWN_REPLACEMENT_MODE);
+        put("deferred", BillingFlowParams.ProductDetailsParams.SubscriptionProductReplacementParams.ReplacementMode.DEFERRED);
+        put("immediateAndChargeFullPrice", BillingFlowParams.ProductDetailsParams.SubscriptionProductReplacementParams.ReplacementMode.CHARGE_FULL_PRICE);
+        put("immediateAndChargeProratedPrice", BillingFlowParams.ProductDetailsParams.SubscriptionProductReplacementParams.ReplacementMode.CHARGE_PRORATED_PRICE);
+        put("immediateWithoutProration", BillingFlowParams.ProductDetailsParams.SubscriptionProductReplacementParams.ReplacementMode.WITHOUT_PRORATION);
+        put("immediateWithTimeProration", BillingFlowParams.ProductDetailsParams.SubscriptionProductReplacementParams.ReplacementMode.WITH_TIME_PRORATION);
+        put("keepExisting", BillingFlowParams.ProductDetailsParams.SubscriptionProductReplacementParams.ReplacementMode.KEEP_EXISTING);
+    }};
+
+    // What the Lua caller asked for when buying a subscription: which offer, and what it replaces
+    private static class PurchaseChoice {
+        String basePlanId;
+        String offerToken;
+        String offerId;
+        String offerTag;
+        String oldProductId;
+        String replacementModeName;
+    }
+
     static String GetPurchaseType(String productId) {
         ProductDetails details = fCachedProductDetails.get(productId);
         if (details != null) {
@@ -99,6 +125,7 @@ public class LuaLoader implements JavaFunction, PurchasesUpdatedListener {
                 new PurchaseSubscriptionWrapper(),
                 new FinishTransactionWrapper(),
                 new RestoreWrapper(),
+                new ShowInAppMessagesWrapper(),
         };
 
         String libName = L.toString(1);
@@ -127,6 +154,17 @@ public class LuaLoader implements JavaFunction, PurchasesUpdatedListener {
 
     @Override
     public void onPurchasesUpdated(BillingResult billingResult, List<Purchase> list) {
+        // Play answers a purchase flow with OK and no purchase when nothing was bought now, as for a subscription
+        // replacement deferred to the renewal date. Report it, so the app is not left waiting for a transaction
+        if (billingResult.getResponseCode() == BillingResponseCode.OK && (list == null || list.isEmpty())) {
+            fDispatcher.send(new StoreTransactionRuntimeTask(null, "noPurchase", fListener));
+            return;
+        }
+        dispatchPurchases(billingResult, list);
+    }
+
+    // Sends one storeTransaction event per purchase (a purchase flow's result, or the purchases a restore found)
+    private void dispatchPurchases(BillingResult billingResult, List<Purchase> list) {
         if (list != null) {
             for (Purchase purchase : list) {
                 if (Security.verifyPurchase(fLicenseKey, purchase.getOriginalJson(), purchase.getSignature())) {
@@ -374,7 +412,7 @@ public class LuaLoader implements JavaFunction, PurchasesUpdatedListener {
                 }
 
                 if(numOfRestoreResults >= 1){
-                    onPurchasesUpdated(res.build(), res.build().getResponseCode() == BillingResponseCode.OK ? purchases : null);
+                    dispatchPurchases(res.build(), res.build().getResponseCode() == BillingResponseCode.OK ? purchases : null);
                     fDispatcher.send(restoreCompletedTask);
                 }
                 numOfRestoreResults = numOfRestoreResults + 1;
@@ -393,7 +431,7 @@ public class LuaLoader implements JavaFunction, PurchasesUpdatedListener {
                     purchases.addAll(list);
                 }
                 if(numOfRestoreResults >= 1){
-                    onPurchasesUpdated(res.build(), res.build().getResponseCode() == BillingResponseCode.OK ? purchases : null);
+                    dispatchPurchases(res.build(), res.build().getResponseCode() == BillingResponseCode.OK ? purchases : null);
                     fDispatcher.send(restoreCompletedTask);
                 }
                 numOfRestoreResults = numOfRestoreResults + 1;
@@ -421,6 +459,7 @@ public class LuaLoader implements JavaFunction, PurchasesUpdatedListener {
 
         final BillingFlowParams.Builder purchaseParams = BillingFlowParams.newBuilder();
         final BillingFlowParams.SubscriptionUpdateParams.Builder subscriptionUpdateBuilder = BillingFlowParams.SubscriptionUpdateParams.newBuilder();
+        final PurchaseChoice choice = new PurchaseChoice();
         String previousSubscriptionPurchaseToken = null;
 
         if(L.isTable(2)) {
@@ -466,6 +505,12 @@ public class LuaLoader implements JavaFunction, PurchasesUpdatedListener {
             }
             L.pop(1);
 
+            // Which offer of a subscription to buy. With none of these the base plan is bought
+            choice.basePlanId = optString(L, 2, "basePlanId");
+            choice.offerToken = optString(L, 2, "offerToken");
+            choice.offerId = optString(L, 2, "offerId");
+            choice.offerTag = optString(L, 2, "offerTag");
+
             L.getField(2, "subscriptionUpdate");
             if(L.type(-1) == LuaType.TABLE) {
                 L.getField(-1, "purchaseToken");
@@ -475,13 +520,23 @@ public class LuaLoader implements JavaFunction, PurchasesUpdatedListener {
                 }
                 L.pop(1);
 
-                // Updated for PBL 8: Use correct method name
+                // With oldProductIdentifier the mode is set on the product (SubscriptionProductReplacementParams);
+                // without it, on the whole purchase as before
+                choice.oldProductId = optString(L, -1, "oldProductIdentifier");
+
                 L.getField(-1, "prorationMode");
                 if(L.type(-1) == LuaType.STRING) {
-                    if(prorationMode.containsKey(L.toString(-1))){
-                        subscriptionUpdateBuilder.setSubscriptionReplacementMode((int) prorationMode.get(L.toString(-1)));
+                    String modeName = L.toString(-1);
+                    if (choice.oldProductId != null) {
+                        if (productReplacementMode.containsKey(modeName)) {
+                            choice.replacementModeName = modeName;
+                        } else {
+                            Log.e("Corona", "Error Invalid prorationMode type: " + modeName);
+                        }
+                    } else if (prorationMode.containsKey(modeName)) {
+                        subscriptionUpdateBuilder.setSubscriptionReplacementMode((int) prorationMode.get(modeName));
                     } else {
-                        Log.e("Corona", "Error Invalid prorationMode type: " + L.toString(-1));
+                        Log.e("Corona", "Error Invalid prorationMode type: " + modeName);
                     }
                 }
                 L.pop(1);
@@ -503,36 +558,7 @@ public class LuaLoader implements JavaFunction, PurchasesUpdatedListener {
 
         ProductDetails productDetails = fCachedProductDetails.get(productId);
         if (productDetails != null) {
-            BillingFlowParams.ProductDetailsParams productDetailsParams = null;
-            if(BillingClient.ProductType.SUBS.equals(productDetails.getProductType())){
-                // For subscriptions, we need to get the offer token
-                if (productDetails.getSubscriptionOfferDetails() != null && !productDetails.getSubscriptionOfferDetails().isEmpty()) {
-                    productDetailsParams = BillingFlowParams.ProductDetailsParams.newBuilder()
-                            .setProductDetails(productDetails)
-                            .setOfferToken(productDetails.getSubscriptionOfferDetails().get(0).getOfferToken())
-                            .build();
-                } else {
-                    Log.e("Corona", "No subscription offer details found for product: " + productId);
-                    return 0;
-                }
-            } else {
-                productDetailsParams = BillingFlowParams.ProductDetailsParams.newBuilder()
-                        .setProductDetails(productDetails)
-                        .build();
-            }
-
-            List<BillingFlowParams.ProductDetailsParams> productDetailsParamsList = new ArrayList<>();
-            productDetailsParamsList.add(productDetailsParams);
-
-            purchaseParams.setProductDetailsParamsList(productDetailsParamsList);
-            if (f_previousSubscriptionPurchaseToken != null) {
-                purchaseParams.setSubscriptionUpdateParams(subscriptionUpdateBuilder.build());
-            }
-
-            CoronaActivity activity = CoronaEnvironment.getCoronaActivity();
-            if (activity != null) {
-                fBillingClient.launchBillingFlow(activity, purchaseParams.build());
-            }
+            launchPurchase(productDetails, choice, purchaseParams, subscriptionUpdateBuilder, f_previousSubscriptionPurchaseToken != null);
         } else {
             // Product details not cached, need to query first
             List<QueryProductDetailsParams.Product> myProductList = new ArrayList<>();
@@ -548,55 +574,131 @@ public class LuaLoader implements JavaFunction, PurchasesUpdatedListener {
             fBillingClient.queryProductDetailsAsync(detailsParams, new ProductDetailsResponseListener() {
                 @Override
                 public void onProductDetailsResponse(final BillingResult billingResult, QueryProductDetailsResult queryProductDetailsResult) {
-                    boolean sent = false;
-                    if (billingResult.getResponseCode() == BillingResponseCode.OK) {
-                        List<ProductDetails> list = queryProductDetailsResult.getProductDetailsList();
+                    if (billingResult.getResponseCode() != BillingResponseCode.OK) {
+                        Log.e("Corona", "Error while purchasing: " + billingResult.getDebugMessage());
+                        fDispatcher.send(new StoreTransactionRuntimeTask(null, billingResult, fListener));
+                        return;
+                    }
+                    List<ProductDetails> list = queryProductDetailsResult.getProductDetailsList();
+                    if (list != null) {
                         for (ProductDetails details : list) {
                             fCachedProductDetails.put(details.getProductId(), details);
                             if (details.getProductId().equals(productId)) {
-                                BillingFlowParams.ProductDetailsParams productDetailsParams = null;
-
-                                if(BillingClient.ProductType.SUBS.equals(details.getProductType())){
-                                    if (details.getSubscriptionOfferDetails() != null && !details.getSubscriptionOfferDetails().isEmpty()) {
-                                        productDetailsParams = BillingFlowParams.ProductDetailsParams.newBuilder()
-                                                .setProductDetails(details)
-                                                .setOfferToken(details.getSubscriptionOfferDetails().get(0).getOfferToken())
-                                                .build();
-                                    } else {
-                                        Log.e("Corona", "No subscription offer details found for product: " + productId);
-                                        return;
-                                    }
-                                } else {
-                                    productDetailsParams = BillingFlowParams.ProductDetailsParams.newBuilder()
-                                            .setProductDetails(details)
-                                            .build();
-                                }
-
-                                List<BillingFlowParams.ProductDetailsParams> productDetailsParamsList = new ArrayList<>();
-                                productDetailsParamsList.add(productDetailsParams);
-                                purchaseParams.setProductDetailsParamsList(productDetailsParamsList);
-
-                                if (f_previousSubscriptionPurchaseToken != null) {
-                                    purchaseParams.setSubscriptionUpdateParams(subscriptionUpdateBuilder.build());
-                                }
-
-                                CoronaActivity activity = CoronaEnvironment.getCoronaActivity();
-                                if (activity != null) {
-                                    fBillingClient.launchBillingFlow(activity, purchaseParams.build());
-                                }
-                                sent = true;
-                                break;
+                                launchPurchase(details, choice, purchaseParams, subscriptionUpdateBuilder, f_previousSubscriptionPurchaseToken != null);
+                                return;
                             }
                         }
-                        if (!sent) {
-                            Log.e("Corona", "Error while purchasing because Product Id was not found");
-                        }
-                    } else {
-                        Log.e("Corona", "Error while purchasing: " + billingResult.getDebugMessage());
                     }
+                    sendPurchaseFailed("Product Id was not found: " + productId);
                 }
             });
         }
+
+        return 0;
+    }
+
+    // Reads an optional string field of the Lua table at tableIndex. Returns null when it is absent or empty
+    private static String optString(LuaState L, int tableIndex, String field) {
+        String value = null;
+        L.getField(tableIndex, field);
+        if (L.type(-1) == LuaType.STRING) {
+            value = L.toString(-1);
+            if (value.isEmpty()) {
+                value = null;
+            }
+        }
+        L.pop(1);
+        return value;
+    }
+
+    // Tells the app a purchase could not be started, so it is not left waiting for a transaction
+    private void sendPurchaseFailed(String message) {
+        Log.e("Corona", "Error while purchasing: " + message);
+        BillingResult result = BillingResult.newBuilder()
+                .setResponseCode(BillingResponseCode.ITEM_UNAVAILABLE)
+                .setDebugMessage(message)
+                .build();
+        fDispatcher.send(new StoreTransactionRuntimeTask(null, result, fListener));
+    }
+
+    // Starts Play's purchase flow for one product. For a subscription the offer comes from the caller's choice:
+    // an offer token, offer ID or offer tag, and otherwise the base plan (never simply the first offer Play lists,
+    // which is a discounted offer whenever the player is eligible for one)
+    private void launchPurchase(ProductDetails details, PurchaseChoice choice, BillingFlowParams.Builder purchaseParams,
+                                BillingFlowParams.SubscriptionUpdateParams.Builder subscriptionUpdateBuilder, boolean isReplacement) {
+        BillingFlowParams.ProductDetailsParams.Builder productParams = BillingFlowParams.ProductDetailsParams.newBuilder()
+                .setProductDetails(details);
+
+        if (BillingClient.ProductType.SUBS.equals(details.getProductType())) {
+            ProductDetails.SubscriptionOfferDetails offer = BillingUtils.chooseOffer(details, choice.basePlanId, choice.offerToken, choice.offerId, choice.offerTag);
+            if (offer == null) {
+                sendPurchaseFailed("No subscription offer details found for product: " + details.getProductId());
+                return;
+            }
+            productParams.setOfferToken(offer.getOfferToken());
+
+            if (isReplacement && choice.oldProductId != null) {
+                BillingFlowParams.ProductDetailsParams.SubscriptionProductReplacementParams.Builder replacement =
+                        BillingFlowParams.ProductDetailsParams.SubscriptionProductReplacementParams.newBuilder()
+                                .setOldProductId(choice.oldProductId);
+                if (choice.replacementModeName != null) {
+                    replacement.setReplacementMode(productReplacementMode.get(choice.replacementModeName));
+                }
+                productParams.setSubscriptionProductReplacementParams(replacement.build());
+            }
+        }
+
+        List<BillingFlowParams.ProductDetailsParams> productDetailsParamsList = new ArrayList<>();
+        productDetailsParamsList.add(productParams.build());
+        purchaseParams.setProductDetailsParamsList(productDetailsParamsList);
+        if (isReplacement) {
+            purchaseParams.setSubscriptionUpdateParams(subscriptionUpdateBuilder.build());
+        }
+
+        CoronaActivity activity = CoronaEnvironment.getCoronaActivity();
+        if (activity != null) {
+            BillingResult launched = fBillingClient.launchBillingFlow(activity, purchaseParams.build());
+            if (launched.getResponseCode() != BillingResponseCode.OK) {
+                Log.e("Corona", "launchBillingFlow: " + launched.getResponseCode() + " " + launched.getDebugMessage());
+            }
+        }
+    }
+
+    // Shows Google Play's own message over the app when the player's subscription payment has failed, with a
+    // button to fix the payment method. Play decides whether there is anything to show (at most once a day).
+    // Lua: showInAppMessages( [listener] ). The listener gets an "inAppMessage" event whose response is
+    // "subscriptionStatusUpdated" (with the token: the player fixed the payment, so check the subscription again)
+    // or "noActionNeeded"
+    private int showInAppMessages(LuaState L) {
+        if (!initSuccessful()) {
+            Log.w("Corona", "Please call init before trying to show in-app messages.");
+            return 0;
+        }
+
+        final CoronaActivity activity = CoronaEnvironment.getCoronaActivity();
+        if (activity == null) {
+            return 0;
+        }
+
+        final int listener = CoronaLua.isListener(L, 1, "inAppMessage") ? CoronaLua.newRef(L, 1) : CoronaLua.REFNIL;
+        final InAppMessageParams params = InAppMessageParams.newBuilder()
+                .addInAppMessageCategoryToShow(InAppMessageParams.InAppMessageCategoryId.TRANSACTIONAL)
+                .build();
+
+        activity.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (fBillingClient == null) {
+                    return;
+                }
+                fBillingClient.showInAppMessages(activity, params, new InAppMessageResponseListener() {
+                    @Override
+                    public void onInAppMessageResponse(InAppMessageResult inAppMessageResult) {
+                        fDispatcher.send(new InAppMessageRuntimeTask(inAppMessageResult, listener));
+                    }
+                });
+            }
+        });
 
         return 0;
     }
@@ -857,6 +959,18 @@ public class LuaLoader implements JavaFunction, PurchasesUpdatedListener {
         @Override
         public int invoke(LuaState L) {
             return finishTransaction(L);
+        }
+    }
+
+    private class ShowInAppMessagesWrapper implements NamedJavaFunction {
+        @Override
+        public String getName() {
+            return "showInAppMessages";
+        }
+
+        @Override
+        public int invoke(LuaState L) {
+            return showInAppMessages(L);
         }
     }
 

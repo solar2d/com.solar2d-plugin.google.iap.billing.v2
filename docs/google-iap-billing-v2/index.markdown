@@ -80,6 +80,8 @@ When building an app using the Google&nbsp;IAP plugin, ensure that the following
 
 #### [store.consumePurchase()][plugin.google-iap-billing-v2.consumePurchase]
 
+#### [store.showInAppMessages()][plugin.google-iap-billing-v2.showInAppMessages]
+
 
 ## Events
 

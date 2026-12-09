@@ -2,6 +2,7 @@ package plugin.google.iap.billing.v2;
 
 import android.util.Log;
 
+import com.android.billingclient.api.AccountIdentifiers;
 import com.android.billingclient.api.BillingClient;
 import com.android.billingclient.api.BillingResult;
 import com.android.billingclient.api.Purchase;
@@ -79,7 +80,7 @@ public class StoreTransactionRuntimeTask implements CoronaRuntimeTask {
 
                 L.pushString(fError.getDebugMessage());
                 L.setField(-2, "errorString");
-            } else {
+            } else if (fPurchase != null) {
                 L.pushString(LuaLoader.GetPurchaseType(fPurchase.getProducts().get(0)));//Should only be one item (for now)
                 L.setField(-2, "type");
 
@@ -109,6 +110,40 @@ public class StoreTransactionRuntimeTask implements CoronaRuntimeTask {
 
                 L.pushString(fPurchase.getSignature());
                 L.setField(-2, "signature");
+
+                L.pushBoolean(fPurchase.isAutoRenewing());
+                L.setField(-2, "isAutoRenewing");
+
+                L.pushBoolean(fPurchase.isAcknowledged());
+                L.setField(-2, "isAcknowledged");
+
+                // The account and profile IDs the purchase was made with. A replacement of this subscription must
+                // be sent with the same ones, or Play refuses it
+                AccountIdentifiers identifiers = fPurchase.getAccountIdentifiers();
+                if (identifiers != null) {
+                    if (identifiers.getObfuscatedAccountId() != null && !identifiers.getObfuscatedAccountId().isEmpty()) {
+                        L.pushString(identifiers.getObfuscatedAccountId());
+                        L.setField(-2, "obfuscatedAccountId");
+                    }
+                    if (identifiers.getObfuscatedProfileId() != null && !identifiers.getObfuscatedProfileId().isEmpty()) {
+                        L.pushString(identifiers.getObfuscatedProfileId());
+                        L.setField(-2, "obfuscatedProfileId");
+                    }
+                }
+
+                // A replacement that takes effect later (a deferred downgrade): the product this subscription
+                // changes to at its next renewal, and the token it will have then
+                Purchase.PendingPurchaseUpdate pending = fPurchase.getPendingPurchaseUpdate();
+                if (pending != null) {
+                    L.newTable();
+                    L.pushString(pending.getPurchaseToken());
+                    L.setField(-2, "token");
+                    if (pending.getProducts() != null && !pending.getProducts().isEmpty()) {
+                        L.pushString(pending.getProducts().get(0));
+                        L.setField(-2, "productIdentifier");
+                    }
+                    L.setField(-2, "pendingUpdate");
+                }
             }
 
             L.pushString(fState);

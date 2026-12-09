@@ -61,3 +61,6 @@ _[String][api.type.String]._ Value which is Google Play Billing purchase token t
 
 ##### prorationMode ~^(required)^~
 _[String][api.type.String]._ Specifies the Google Play Billing mode of proration during subscription upgrade/downgrade. Supported values for `prorationMode`: `unknownSubscriptionUpgrade`, `deferred`, `immediateAndChargeFullPrice`, `immediateAndChargeProratedPrice`, `immediateWithoutProration`, and `immediateWithTimeProration`. i.e `{purchaseToken="abcd123",prorationMode="immediateWithoutProration" }`
+
+##### oldProductIdentifier ~^(optional)^~
+_[String][api.type.String]._ The product identifier of the subscription being replaced. When given, the replacement mode is set on the product being bought (`SubscriptionProductReplacementParams`, Billing Library 8.1 and later) and `prorationMode` also accepts `keepExisting`. Without it, the mode is set on the whole purchase as before. i.e `{purchaseToken="abcd123", oldProductIdentifier="com.example.basic", prorationMode="deferred" }`

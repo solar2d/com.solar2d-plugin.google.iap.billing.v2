@@ -5,7 +5,6 @@ import android.util.Log;
 import com.android.billingclient.api.BillingClient;
 import com.android.billingclient.api.BillingResult;
 import com.android.billingclient.api.ProductDetails;
-import com.android.billingclient.api.SkuDetails;
 import com.ansca.corona.CoronaLua;
 import com.ansca.corona.CoronaRuntimeTask;
 import com.naef.jnlua.LuaState;
